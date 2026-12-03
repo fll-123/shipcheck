@@ -1,0 +1,189 @@
+# ShipCheck — Jira release-confidence dashboard + Rovo agent + MCP server
+# Codegeist 2026 — category: Apps for Software Teams
+# (+ Best Agents bonus via rovo:agent, + Best app with Atlassian MCP via rovo:mcp)
+#
+# COST: $0 by design.
+# - No `llm` module and no @forge/llm calls: Forge LLM has NO free allowance
+#   (0 credits; every token is billed to the developer — see
+#   https://developer.atlassian.com/platform/forge/forge-platform-pricing/).
+#   All scoring is deterministic rules + aggregation in src/scoring.js.
+# - The Rovo agent's AI cost is paid from the INSTALLING site's pooled Rovo
+#   credits, not by the developer (same pricing page). The developer only pays
+#   Forge compute for the agent's action invocations, inside the free monthly
+#   allowance (200,000 GB-seconds). Our actions are tiny read-only functions.
+# - No external services, no egress, no secrets, no storage beyond what the
+#   free tier covers (the app keeps no persistent state at all).
+# - The rovo:mcp module reuses the same three read-only actions — no new
+#   functions, no new scopes, no new cost. External MCP exposure is an admin
+#   toggle per install, not a paid feature.
+# - app.rovo metadata is required from 2027-01-05 for apps that define a
+#   rovo:mcp module (manifest reference, "Rovo metadata") — included below,
+#   so deployments are not blocked after that date.
+#
+# NOTE: `app.id` below is a placeholder. `forge create` / `forge register`
+# writes the real id. Do not ship this placeholder to Devpost.
+
+modules:
+  # --- Main UI: "ShipCheck" tab on every Jira project page -----------------
+  jira:projectPage:
+    - key: shipcheck-project-page
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: ShipCheck
+
+  # --- Rovo agent: answers "can we ship version X?" in chat ---------------
+  rovo:agent:
+    - key: shipcheck-release-copilot
+      name: ShipCheck Copilot
+      description: Release-readiness copilot. Scores whether a Jira version is safe to
+        ship, lists what is blocking it, and checks the release docs.
+      prompt: >
+        You are ShipCheck Copilot, a release-readiness assistant for software
+        teams. You answer one question: "Can we ship this version?" You MUST
+        call the ShipCheck actions to get the numbers — never invent a score, a
+        blocker, or a document. If an action returns "unknown" for a signal, say
+        so plainly instead of guessing. Rules: - Always start with
+        get-release-confidence for the project and version the user asks about.
+        - If the score is 85 or higher, say the version looks ready and list the
+        remaining risks. - If the score is 60-84, say "ship with caution" and
+        name the top deductions. - If the score is below 60, say "not ready" and
+        list the blockers first. - When the user asks what is blocking the
+        release, call list-release-blockers. - When the user asks about
+        documentation, call check-release-docs. - The confidence score is
+        deterministic (rules + counts, no LLM judgement).
+          Explain it as "computed from open blockers, stale work, unassigned work,
+          review pile-up, completion, and release-doc coverage".
+        - Keep answers short, structured, and in the user's language. - Never
+        claim to have merged, reviewed, or created anything you did not do
+          through an action. All three actions are read-only.
+      conversationStarters:
+        - Can we ship version 1.2.0?
+        - What is blocking the next release?
+        - Is the release documentation ready?
+      actions:
+        - get-release-confidence
+        - list-release-blockers
+        - check-release-docs
+
+  # --- MCP server: the same three read-only actions as tools, for any ------
+  # MCP-compatible client (Rovo Studio custom agents, Claude Desktop, Cursor,
+  # ...). No new code: the tools below are the actions already declared
+  # under `action:`, backed by the same handlers in src/actions.js.
+  # Bonus prize: "Best app with Atlassian MCP".
+  rovo:mcp:
+    - key: shipcheck-mcp
+      name: ShipCheck MCP
+      tools:
+        - get-release-confidence
+        - list-release-blockers
+        - check-release-docs
+
+  # --- Rovo actions: read-only, GET, deterministic --------------------------
+  action:
+    - key: get-release-confidence
+      name: Get release confidence
+      function: action-confidence
+      actionVerb: GET
+      description: >
+        Compute the deterministic release-confidence score (0-100) for one Jira
+        project version, with a breakdown of every deduction. Use this first
+        whenever someone asks whether a version is ready to ship.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: Jira project key, for example "WEB" or "ENG".
+        versionName:
+          title: Version name
+          type: string
+          required: true
+          description: Fix version name exactly as it appears in Jira, for example "1.2.0".
+    - key: list-release-blockers
+      name: List release blockers
+      function: action-blockers
+      actionVerb: GET
+      description: >
+        List the open blocker issues (Blocker priority or "blocker" label, not
+        done) in one Jira project version, with key, summary, assignee and last
+        update. Use when someone asks what is blocking a release.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: Jira project key, for example "WEB" or "ENG".
+        versionName:
+          title: Version name
+          type: string
+          required: true
+          description: Fix version name exactly as it appears in Jira, for example "1.2.0".
+    - key: check-release-docs
+      name: Check release docs
+      function: action-docs
+      actionVerb: GET
+      description: >
+        Search Confluence for release documentation mentioning one version name
+        and report the matching pages (title, last modified). Use when someone
+        asks whether the release notes or runbook for a version exist.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: Jira project key, for example "WEB" or "ENG".
+        versionName:
+          title: Version name
+          type: string
+          required: true
+          description: Fix version name exactly as it appears in Jira, for example "1.2.0".
+
+  # --- Functions -------------------------------------------------------------
+  function:
+    - key: resolver
+      handler: resolvers.handler
+    - key: action-confidence
+      handler: actions.getReleaseConfidence
+    - key: action-blockers
+      handler: actions.listReleaseBlockers
+    - key: action-docs
+      handler: actions.checkReleaseDocs
+
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+
+app:
+  rovo:
+    tag: shipchk
+    description: Deterministic release-confidence scores for Jira versions, with
+      blockers and docs.
+    keywords:
+      - release-readiness
+      - ship-confidence
+      - blockers
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/835b4653-de6c-4f5e-b80c-54ffa7e485ac
+  licensing:
+    enabled: false
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+
+permissions:
+  scopes:
+    # Jira: read projects, versions, and search issues by JQL.
+    - read:jira-work
+    # Confluence: CQL search for release docs, list spaces, read page summaries.
+    - search:confluence
+    - read:confluence-space.summary
+    - read:confluence-content.summary
+    # Confluence: publish the generated release summary as a page.
+    - write:confluence-content
